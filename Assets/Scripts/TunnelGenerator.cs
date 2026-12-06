@@ -32,6 +32,20 @@ public class TunnelGenerator : MonoBehaviour
     public float radiusVariation = 1.5f;   // +/- radius change from noise (only while closed)
     public float noiseFrequency = 0.02f;
 
+    [Header("Look (Tron grid)")]
+    [Tooltip("Assign TunnelGrid.shader here. Required for reliable results in phone builds (an inspector reference keeps the shader in the build).")]
+    public Shader gridShader;
+    public Color ridgeColor = new Color(0.00f, 0.90f, 1.00f);    // base colour of the glowing grid lines
+    public Color plateColor = new Color(0.012f, 0.018f, 0.035f); // the dark surface between the lines
+    public float ridgeGlow = 2f;                                 // how brightly the lines glow
+
+    [Header("Colour vibration")]
+    [Range(0f, 0.5f)] public float colorHueSwing = 0.10f;   // how far the hue swings around the base colour (0 = no colour change)
+    public float colorWaveLength = 400f;                    // distance along the track of one full colour cycle
+    public float colorWaveSpeed = 0.15f;                    // colour cycles per second (the pattern also changes with time)
+    [Range(0f, 0.8f)] public float vibrate = 0.20f;         // quick brightness shimmer of the lines
+    public float vibrateSpeed = 5f;                         // speed of that shimmer
+
     [Header("Bends (the track curves left/right and up/down)")]
     public bool bend = true;                // false = perfectly straight
     public float bendScale = 500f;          // distance of one bend wave: bigger = longer, lazier curves
@@ -59,6 +73,10 @@ public class TunnelGenerator : MonoBehaviour
     public int segmentsBehind = 2;
     public int crossBandsPerSegment = 4;   // dark cross lines on the texture
 
+    [Header("Rendering")]
+    [Tooltip("Render the walls from both sides. Done in the shader (back-face culling off) when possible, otherwise the mesh gets back faces.")]
+    public bool doubleSided = true;
+
     [Header("Floating origin")]
     public float shiftThreshold = 2000f;   // re-centre the world when the player is this far from the origin
 
@@ -66,6 +84,7 @@ public class TunnelGenerator : MonoBehaviour
     {
         public GameObject go;
         public Mesh mesh;
+        public Material mat;      // own copy of the material, tinted by UpdateColors
         public float startS;
     }
 
@@ -92,6 +111,10 @@ public class TunnelGenerator : MonoBehaviour
 
     TunnelPlayer playerRef;
     Material runtimeMaterial;
+    bool hasEmission;          // the material's shader supports an emission map
+    bool usingGridShader;      // the custom TunnelGrid shader is in use (unlit, always double sided)
+    bool meshDoubleSided;      // fallback: the mesh itself contains back faces (shader can't do double sided)
+    int baseVertexCount;       // vertices of one side of a segment
     int[] triangles;
     Vector3[] vertices, normals;
     Vector2[] uvs;
@@ -327,8 +350,8 @@ public class TunnelGenerator : MonoBehaviour
         }
 
         EnsureInit();
+        runtimeMaterial = CreateMaterial();   // also decides whether the mesh needs back faces
         BuildSharedData();
-        runtimeMaterial = CreateMaterial();
         nextS = Mathf.Floor(playerRef.Distance / segmentLength) * segmentLength
                 - segmentsBehind * segmentLength;
     }
@@ -349,6 +372,8 @@ public class TunnelGenerator : MonoBehaviour
             active.Enqueue(seg);
             nextS += segmentLength;
         }
+
+        UpdateColors();
 
         if (target.position.sqrMagnitude > shiftThreshold * shiftThreshold) ShiftOrigin();
     }
@@ -373,12 +398,14 @@ public class TunnelGenerator : MonoBehaviour
 
     void BuildSharedData()
     {
-        int vertCount = (ringsPerSegment + 1) * LaneCount * (stepsPerLane + 1);
-        vertices = new Vector3[vertCount];
-        normals = new Vector3[vertCount];
-        uvs = new Vector2[vertCount];
+        baseVertexCount = (ringsPerSegment + 1) * LaneCount * (stepsPerLane + 1);
+        int copies = meshDoubleSided ? 2 : 1;
+        vertices = new Vector3[baseVertexCount * copies];
+        normals = new Vector3[baseVertexCount * copies];
+        uvs = new Vector2[baseVertexCount * copies];
 
-        triangles = new int[ringsPerSegment * LaneCount * stepsPerLane * 6];
+        int quadCount = ringsPerSegment * LaneCount * stepsPerLane;
+        triangles = new int[quadCount * 6 * copies];
         int t = 0;
         for (int r = 0; r < ringsPerSegment; r++)
             for (int l = 0; l < LaneCount; l++)
@@ -393,6 +420,18 @@ public class TunnelGenerator : MonoBehaviour
                     triangles[t++] = v00; triangles[t++] = v01; triangles[t++] = v10;
                     triangles[t++] = v10; triangles[t++] = v01; triangles[t++] = v11;
                 }
+
+        if (meshDoubleSided)
+        {
+            // second copy of every vertex, triangles wound the other way: the outside of the walls
+            int o = baseVertexCount;
+            for (int i = 0; i < quadCount * 6; i += 3)
+            {
+                triangles[t++] = triangles[i] + o;
+                triangles[t++] = triangles[i + 2] + o;
+                triangles[t++] = triangles[i + 1] + o;
+            }
+        }
     }
 
     Segment CreateSegment()
@@ -405,10 +444,12 @@ public class TunnelGenerator : MonoBehaviour
             mesh.indexFormat = UnityEngine.Rendering.IndexFormat.UInt32;
         mesh.MarkDynamic();
 
-        go.AddComponent<MeshFilter>().sharedMesh = mesh;
-        go.AddComponent<MeshRenderer>().sharedMaterial = runtimeMaterial;
+        var segMat = new Material(runtimeMaterial);
 
-        return new Segment { go = go, mesh = mesh };
+        go.AddComponent<MeshFilter>().sharedMesh = mesh;
+        go.AddComponent<MeshRenderer>().sharedMaterial = segMat;
+
+        return new Segment { go = go, mesh = mesh, mat = segMat };
     }
 
     void BuildSegment(Segment seg, float startS)
@@ -455,6 +496,16 @@ public class TunnelGenerator : MonoBehaviour
             }
         }
 
+        if (meshDoubleSided)
+        {
+            for (int k = 0; k < baseVertexCount; k++)
+            {
+                vertices[baseVertexCount + k] = vertices[k];
+                normals[baseVertexCount + k] = -normals[k];
+                uvs[baseVertexCount + k] = uvs[k];
+            }
+        }
+
         var mesh = seg.mesh;
         mesh.Clear();
         mesh.vertices = vertices;
@@ -464,50 +515,182 @@ public class TunnelGenerator : MonoBehaviour
         mesh.RecalculateBounds();
     }
 
+    // ---------- colour vibration ----------
+
+    // A wave of hue that travels along the track and also changes with time, plus a quick brightness
+    // shimmer. Every segment has its own material, so each piece of tunnel gets the colour for its distance.
+    void UpdateColors()
+    {
+        Color.RGBToHSV(ridgeColor, out float baseHue, out float sat, out float val);
+        float time = Time.time;
+
+        foreach (var seg in active)
+        {
+            float s = seg.startS + segmentLength * 0.5f;
+
+            // slow wave: the hue swings around the base colour, depending on distance and time
+            float phase = (s / Mathf.Max(1f, colorWaveLength) - time * colorWaveSpeed) * (Mathf.PI * 2f);
+            float hue = Mathf.Repeat(baseHue + colorHueSwing * Mathf.Sin(phase), 1f);
+
+            // fast vibration: brightness shimmer, slightly different for every segment
+            float shimmer = 1f + vibrate * Mathf.Sin(time * vibrateSpeed + s * 0.07f);
+
+            Color c = Color.HSVToRGB(hue, sat, val);
+            if (usingGridShader)
+            {
+                seg.mat.SetColor("_GlowColor", c * (ridgeGlow * shimmer));
+            }
+            else
+            {
+                if (hasEmission) seg.mat.SetColor("_EmissionColor", c * (ridgeGlow * shimmer));
+                // also tint the base colour: the lines are in the base texture too, so they keep their
+                // colour even if the phone build has no emission variant of the shader
+                seg.mat.color = c * Mathf.Clamp01(shimmer);
+            }
+        }
+    }
+
     // ---------- material / texture ----------
 
     Material CreateMaterial()
     {
+        bool custom = tunnelMaterial != null;
         Material mat;
-        if (tunnelMaterial != null)
+        if (custom)
         {
             mat = new Material(tunnelMaterial);
         }
         else
         {
-            Shader sh = Shader.Find("Universal Render Pipeline/Lit");
-            if (sh == null) sh = Shader.Find("Standard");
-            if (sh == null) sh = Shader.Find("Sprites/Default");
+            // 1) the TunnelGrid shader (assigned in the inspector, so it is guaranteed to be in the build)
+            Shader sh = gridShader;
+            if (sh == null) sh = Shader.Find("Custom/TunnelGrid");
+            if (sh == null || !sh.isSupported)
+            {
+                // 2) otherwise the pipeline's own shaders. These can lose features in phone builds
+                //    (unused shader variants are stripped), so the grid is also baked into the base texture.
+                sh = Shader.Find("Universal Render Pipeline/Lit");
+                if (sh == null) sh = Shader.Find("Standard");
+                if (sh == null) sh = Shader.Find("Sprites/Default");
+            }
             mat = new Material(sh);
         }
-        mat.mainTexture = BuildLaneTexture();
+
+        usingGridShader = mat.HasProperty("_GlowTex") && mat.HasProperty("_GlowColor");
+        hasEmission = !usingGridShader && mat.HasProperty("_EmissionColor") && mat.HasProperty("_EmissionMap");
+
+        BuildTunnelTextures(!usingGridShader, out Texture2D albedo, out Texture2D glow);
+        mat.mainTexture = albedo;
+
+        if (usingGridShader)
+        {
+            mat.SetTexture("_GlowTex", glow);
+            mat.SetColor("_GlowColor", ridgeColor * ridgeGlow);          // animated per segment in UpdateColors
+        }
+        else if (hasEmission)
+        {
+            mat.EnableKeyword("_EMISSION");
+            mat.SetTexture("_EmissionMap", glow);
+            mat.SetColor("_EmissionColor", ridgeColor * ridgeGlow);
+        }
+
+        if (!custom && !usingGridShader)
+        {
+            if (mat.HasProperty("_Smoothness")) mat.SetFloat("_Smoothness", 0.6f);   // URP
+            if (mat.HasProperty("_Glossiness")) mat.SetFloat("_Glossiness", 0.6f);   // Standard
+            if (mat.HasProperty("_Metallic")) mat.SetFloat("_Metallic", 0.15f);
+        }
+
+        // Double sided walls. The TunnelGrid shader always is. For other shaders: switch off back-face
+        // culling if they have the setting, otherwise the mesh itself gets back faces.
+        meshDoubleSided = false;
+        if (doubleSided && !usingGridShader)
+        {
+            if (mat.HasProperty("_Cull")) mat.SetFloat("_Cull", 0f);                  // URP Lit: Render Face = Both
+            else if (mat.HasProperty("_CullMode")) mat.SetFloat("_CullMode", 0f);
+            else if (mat.shader.name != "Sprites/Default") meshDoubleSided = true;    // Sprites/Default is already double sided
+        }
         return mat;
     }
 
-    // 16 coloured lanes with dark edges + a dark band for cross lines
-    Texture2D BuildLaneTexture()
+    // The texture holds all 16 lanes side by side (U across the track). V repeats along the track,
+    // crossBandsPerSegment times per segment, so each lane is a row of grid cells.
+    // The glow texture is grey (line brightness only): the colour comes from the material, per segment.
+    void BuildTunnelTextures(bool linesInAlbedo, out Texture2D albedo, out Texture2D glow)
     {
-        const int laneW = 16, h = 16;
-        var tex = new Texture2D(LaneCount * laneW, h, TextureFormat.RGBA32, false)
+        const int laneW = 64, h = 96;
+        int w = LaneCount * laneW;
+
+        albedo = NewTunnelTexture(w, h);
+        glow = NewTunnelTexture(w, h);
+        var ap = new Color32[w * h];
+        var gp = new Color32[w * h];
+
+        for (int y = 0; y < h; y++)
+            for (int l = 0; l < LaneCount; l++)
+                for (int x = 0; x < laneW; x++)
+                {
+                    float u = (x + 0.5f) / laneW, v = (y + 0.5f) / h;
+                    float dx = Mathf.Min(u, 1f - u);      // distance to the nearest lane line
+                    float dy = Mathf.Min(v, 1f - v);      // distance to the nearest cross line
+
+                    PixelGrid(l, u, v, dx, dy, out float line, out float shade);
+
+                    Color plate = plateColor * shade;
+                    float lit = linesInAlbedo ? line : 0f;   // only needed when the shader has no emission
+                    int idx = y * w + l * laneW + x;
+                    ap[idx] = new Color32(ToByte(plate.r + lit), ToByte(plate.g + lit), ToByte(plate.b + lit), 255);
+
+                    byte g = ToByte(line);
+                    gp[idx] = new Color32(g, g, g, 255);
+                }
+
+        albedo.SetPixels32(ap);
+        albedo.Apply(true);
+        glow.SetPixels32(gp);
+        glow.Apply(true);
+    }
+
+    // Thin lines; every 4th lane line is brighter and a little wider.
+    static void PixelGrid(int lane, float u, float v, float dx, float dy, out float line, out float shade)
+    {
+        // the line between lane 3|4, 7|8, ... is a major line (both halves must agree)
+        bool major = (lane % 4 == 0 && u < 0.5f) || ((lane + 1) % 4 == 0 && u >= 0.5f);
+
+        float laneLine = Line(dx, major ? 0.026f : 0.016f) * (major ? 1f : 0.7f);
+        float crossLine = Line(dy, 0.010f) * 0.45f;
+        float faint = Mathf.Max(Line(Mathf.Abs(u - 0.5f), 0.008f), Line(Mathf.Abs(v - 0.5f), 0.005f)) * 0.10f;
+
+        line = Mathf.Max(laneLine, Mathf.Max(crossLine, faint));
+        shade = 0.8f + 0.4f * Mathf.Clamp01(Mathf.Min(dx / 0.25f, dy / 0.2f));
+    }
+
+    // Shader-style smoothstep(edge0, edge1, x): 0 below edge0, 1 above edge1, smooth in between.
+    // (Mathf.SmoothStep(from, to, t) is a different function: it blends between two values.)
+    static float Edge(float edge0, float edge1, float x)
+    {
+        float k = Mathf.Clamp01((x - edge0) / (edge1 - edge0));
+        return k * k * (3f - 2f * k);
+    }
+
+    // soft glowing line: bright core, gentle halo (d = distance from the line, w = half width)
+    static float Line(float d, float w)
+    {
+        float core = 1f - Edge(0.35f * w, w, d);
+        float halo = 0.30f * Mathf.Exp(-Mathf.Pow(d / (3f * w), 2f));
+        return Mathf.Clamp01(core + halo);
+    }
+
+    static byte ToByte(float v) => (byte)(Mathf.Clamp01(v) * 255f);
+
+    static Texture2D NewTunnelTexture(int w, int h)
+    {
+        return new Texture2D(w, h, TextureFormat.RGBA32, true)
         {
-            filterMode = FilterMode.Point,
+            filterMode = FilterMode.Trilinear,
+            anisoLevel = 8,
             wrapModeU = TextureWrapMode.Clamp,
             wrapModeV = TextureWrapMode.Repeat
         };
-
-        var px = new Color32[LaneCount * laneW * h];
-        for (int y = 0; y < h; y++)
-            for (int l = 0; l < LaneCount; l++)
-            {
-                Color c = Color.HSVToRGB(l / (float)LaneCount, 0.55f, 0.85f);
-                for (int x = 0; x < laneW; x++)
-                {
-                    bool border = x < 1 || x >= laneW - 1 || y < 1;
-                    px[y * LaneCount * laneW + l * laneW + x] = border ? (Color32)(c * 0.2f) : (Color32)c;
-                }
-            }
-        tex.SetPixels32(px);
-        tex.Apply(false);
-        return tex;
     }
 }

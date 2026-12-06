@@ -33,6 +33,8 @@ public class ObstacleSpawner : MonoBehaviour
     public float length = 2f;
 
     [Header("Look")]
+    [Tooltip("Assign ObstacleGlow.shader here. Required for reliable results in phone builds (an inspector reference keeps the shader in the build).")]
+    public Shader obstacleShader;
     [Tooltip("Row colours: the first is used at the start, the last at the highest difficulty.")]
     public Color[] palette =
     {
@@ -246,23 +248,44 @@ public class ObstacleSpawner : MonoBehaviour
             ? palette
             : new[] { new Color(1f, 0.55f, 0.1f) };
 
-        Texture2D albedo = BuildAlbedoTexture();
+        // The ObstacleGlow shader is assigned in the inspector, so it is guaranteed to be in the build.
+        // It is unlit and has no keywords, so a phone build cannot strip anything from it.
+        // Without it the pipeline's own Lit / Standard shader is used; those can lose features in phone
+        // builds (unused shader variants are stripped), so the edge lines are then also baked into the base texture.
+        Shader glowShader = obstacleShader != null ? obstacleShader : Shader.Find("Custom/ObstacleGlow");
+        bool useGlowShader = glowShader != null && glowShader.isSupported;
+
+        Texture2D albedo = BuildAlbedoTexture(!useGlowShader);
         Texture2D glow = BuildGlowTexture();
 
         var result = new Material[colors.Length];
         for (int i = 0; i < colors.Length; i++)
-            result[i] = MakeMaterial(colors[i], albedo, glow);
+            result[i] = useGlowShader
+                ? MakeGlowMaterial(glowShader, colors[i], albedo, glow)
+                : MakeLitMaterial(colors[i], albedo, glow);
         return result;
     }
 
-    Material MakeMaterial(Color c, Texture2D albedo, Texture2D glow)
+    // Material for the ObstacleGlow shader.
+    Material MakeGlowMaterial(Shader shader, Color c, Texture2D albedo, Texture2D glow)
+    {
+        var m = new Material(shader);
+        m.mainTexture = albedo;                                          // body
+        m.SetTexture("_GlowTex", glow);                                  // edge lines
+        m.SetColor("_Color", c);                                         // body colour
+        m.SetColor("_GlowColor", Color.Lerp(c, Color.white, 0.35f) * edgeBrightness);   // edges glow a bit lighter
+        return m;
+    }
+
+    // Fallback material for URP Lit / Standard.
+    Material MakeLitMaterial(Color c, Texture2D albedo, Texture2D glow)
     {
         Shader sh = Shader.Find("Universal Render Pipeline/Lit");
         if (sh == null) sh = Shader.Find("Standard");
         if (sh == null) sh = Shader.Find("Sprites/Default");
         var m = new Material(sh);
 
-        m.mainTexture = albedo;      // bright, slightly lighter toward the edges
+        m.mainTexture = albedo;
         m.color = c;
 
         if (m.HasProperty("_EmissionColor"))
@@ -279,7 +302,8 @@ public class ObstacleSpawner : MonoBehaviour
     }
 
     // Colour texture: bright body, a little lighter toward the edges (tinted by the palette colour).
-    static Texture2D BuildAlbedoTexture()
+    // With edgeLines (fallback shaders) the edge lines are part of this texture too.
+    static Texture2D BuildAlbedoTexture(bool edgeLines)
     {
         const int N = 64;
         var tex = NewTexture(N);
@@ -288,7 +312,16 @@ public class ObstacleSpawner : MonoBehaviour
             for (int x = 0; x < N; x++)
             {
                 float d = EdgeDistance(x, y, N);                        // 0 at the edge, 0.5 in the middle
-                byte b = (byte)((0.72f + 0.28f * (1f - d * 2f)) * 255f);
+                float v = 0.72f + 0.28f * (1f - d * 2f);
+
+                if (edgeLines)
+                {
+                    float rim = Mathf.Clamp01(1f - d / 0.07f);
+                    rim *= rim;
+                    v = Mathf.Lerp(0.45f + 0.15f * (1f - d * 2f), 1f, rim);   // darker body, bright edge line
+                }
+
+                byte b = (byte)(Mathf.Clamp01(v) * 255f);
                 px[y * N + x] = new Color32(b, b, b, 255);
             }
         tex.SetPixels32(px);
