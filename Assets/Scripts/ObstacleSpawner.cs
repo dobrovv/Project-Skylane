@@ -6,6 +6,8 @@ using UnityEngine;
 /// - The number of cubes per row ramps up slowly with distance, then stays constant.
 /// - Every row keeps a guaranteed free "safe path" (it moves at most one lane between rows),
 ///   so the course can always be completed.
+/// - Patterns: now and then a hand-made pattern is spawned instead of plain random rows
+///   (picket fence, burst + breather, slalom). They always keep a free path too.
 /// - Collision is a cheap analytic check (lane + Z overlap): no colliders or rigidbodies needed.
 /// - Look: dark glossy cubes with glowing neon edge lines (Tron style).
 /// </summary>
@@ -64,6 +66,29 @@ public class ObstacleSpawner : MonoBehaviour
     [Range(0f, 1f)] public float emptyBelow = 0.4f; // noise below this value: no obstacles at all
     [Range(0f, 1f)] public float fullAbove = 0.6f;  // noise above this value: the maximum number of obstacles
     float noiseOffset;                              // random per run, so every run has a different pattern
+
+    [Header("Patterns")]
+    public bool usePatterns = true;
+    [Range(0f, 1f)] public float patternChance = 0.35f;   // chance per row that a pattern starts (scaled by the density noise, so patterns appear in the busy stretches)
+    public float patternsStartDistance = 400f;            // only plain random rows before this distance
+    public int minRowsBetweenPatterns = 3;                // plain rows between two patterns
+    public int maxRowsBetweenPatterns = 6;
+
+    [Tooltip("Picket fence: one row where every second lane is blocked, one free lane between each obstacle.")]
+    public bool useFence = true;
+    [Tooltip("Burst: a few rows of obstacles close together, followed by a few empty rows.")]
+    public bool useBurst = true;
+    [Tooltip("Slalom: a wall across the track with a gap that sweeps sideways from row to row.")]
+    public bool useSlalom = true;
+
+    [Header("Pattern settings")]
+    public int burstRows = 3;                  // rows of obstacles close together...
+    public int burstGapRows = 3;               // ...followed by this many empty rows
+    public float closeRowSpacing = 8f;         // distance between the close rows (at least)
+    public float closeRowTime = 0.25f;         // ...and at least this many seconds apart at the current speed
+    public int slalomRows = 6;                 // rows in a slalom
+    public int slalomGapStart = 4;             // width of the slalom gap in lanes at the start...
+    public int slalomGapEnd = 2;               // ...and at maximum difficulty
 
     readonly List<Obstacle> active = new List<Obstacle>();
     readonly Stack<Obstacle> pool = new Stack<Obstacle>();
@@ -124,8 +149,7 @@ public class ObstacleSpawner : MonoBehaviour
         // spawn new rows ahead
         while (nextRowZ < pz + spawnAhead)
         {
-            SpawnRow(nextRowZ);
-            nextRowZ += Mathf.Max(minRowSpacing, player.forwardSpeed * minRowTime);
+            nextRowZ += SpawnNext(nextRowZ);   // spawns the next row / pattern step, returns the distance to the one after
         }
     }
 
@@ -165,29 +189,163 @@ public class ObstacleSpawner : MonoBehaviour
 
     // ---------- spawning ----------
 
-    void SpawnRow(float z)
+    // ----- what comes next: a plain random row, or the next step of a pattern -----
+
+    enum Pattern { None, Fence, Burst, Slalom }
+
+    Pattern pattern = Pattern.None;
+    int patternStep;
+    int patternColor;
+    int slalomDir;
+    int slalomGap;
+    int rowsUntilPattern;
+    readonly Pattern[] patternOptions = new Pattern[3];
+
+    // Spawns whatever comes next at distance z and returns the distance to the next spawn point.
+    float SpawnNext(float z)
+    {
+        float normal = Mathf.Max(minRowSpacing, player.forwardSpeed * minRowTime);
+
+        if (pattern == Pattern.None && ShouldStartPattern(z)) StartPattern();
+
+        switch (pattern)
+        {
+            case Pattern.Fence: return DoFence(z, normal);
+            case Pattern.Burst: return DoBurst(z, normal);
+            case Pattern.Slalom: return DoSlalom(z, normal);
+        }
+
+        // no pattern: an ordinary random row
+        int seam = StepSafeCell(z, true);
+        SpawnRandomRow(z, seam, PickColor());
+        if (rowsUntilPattern > 0) rowsUntilPattern--;
+        return normal;
+    }
+
+    bool ShouldStartPattern(float z)
+    {
+        if (!usePatterns || rowsUntilPattern > 0) return false;
+        if (player.Distance < patternsStartDistance) return false;
+
+        // patterns show up in the busy stretches of the density noise, never in the empty ones
+        return Random.value < patternChance * DensityAt(z);
+    }
+
+    void StartPattern()
+    {
+        int n = 0;
+        if (useFence) patternOptions[n++] = Pattern.Fence;
+        if (useBurst) patternOptions[n++] = Pattern.Burst;
+        if (useSlalom) patternOptions[n++] = Pattern.Slalom;
+        if (n == 0) return;
+
+        pattern = patternOptions[Random.Range(0, n)];
+        patternStep = 0;
+        patternColor = PickColor();                  // the whole pattern has one colour
+        slalomGap = Mathf.Clamp(Mathf.RoundToInt(Mathf.Lerp(slalomGapStart, slalomGapEnd, DifficultyT)), 1, Lanes - 1);
+    }
+
+    void EndPattern()
+    {
+        pattern = Pattern.None;
+        rowsUntilPattern = Random.Range(Mathf.Max(0, minRowsBetweenPatterns), Mathf.Max(minRowsBetweenPatterns, maxRowsBetweenPatterns) + 1);
+    }
+
+    // Pattern 1: picket fence. One row, every second lane is blocked: one free lane between each obstacle.
+    float DoFence(float z, float normal)
+    {
+        int seam = StepSafeCell(z, true);
+
+        for (int c = 0; c < Lanes; c++)
+            if (((c - safeCell) & 1) != 0)           // odd distance from the free lane = blocked
+                SpawnCube(c, z, seam, patternColor);
+
+        EndPattern();
+        return normal;
+    }
+
+    // Pattern 2: burst. A few rows of obstacles close together, then a few empty rows (a breather).
+    float DoBurst(float z, float normal)
+    {
+        float advance = normal;
+
+        if (patternStep < burstRows)
+        {
+            int seam = StepSafeCell(z, true);
+            SpawnRandomRow(z, seam, patternColor);
+            if (patternStep < burstRows - 1)         // rows of the burst are close together
+                advance = Mathf.Max(closeRowSpacing, player.forwardSpeed * closeRowTime);
+        }
+        // steps after the burst rows are the empty ones: nothing is spawned
+
+        patternStep++;
+        if (patternStep >= burstRows + burstGapRows) EndPattern();
+        return advance;
+    }
+
+    // Pattern 3: slalom. A wall across the track with a gap that moves one lane per row.
+    float DoSlalom(float z, float normal)
+    {
+        int seam = StepSafeCell(z, false);           // convert to this row's seam, but don't wander randomly
+
+        if (patternStep == 0)
+        {
+            slalomDir = safeCell < Lanes / 2 ? 1 : -1;       // sweep toward the middle / other side
+            if (Random.value < 0.25f) slalomDir = -slalomDir;
+        }
+        else
+        {
+            int next = safeCell + slalomDir;
+            if (next < 0 || next >= Lanes)                   // bounce at the edge of the track
+            {
+                slalomDir = -slalomDir;
+                next = safeCell + slalomDir;
+            }
+            safeCell = next;
+        }
+
+        // the gap is slalomGap lanes wide and contains the free path
+        int gapLow = Mathf.Clamp(safeCell - (slalomGap - 1) / 2, 0, Lanes - slalomGap);
+        for (int c = 0; c < Lanes; c++)
+            if (c < gapLow || c >= gapLow + slalomGap)
+                SpawnCube(c, z, seam, patternColor);
+
+        patternStep++;
+        if (patternStep >= slalomRows) EndPattern();
+        return normal;
+    }
+
+    // ----- building blocks -----
+
+    // Converts the free path to this row's seam, and optionally moves it by at most one lane.
+    // Returns the seam of this row.
+    int StepSafeCell(float z, bool wander)
     {
         // Cells are counted from the lane where the tunnel is cut, which changes every morph cycle,
         // so the safe path is converted to the seam of this row first (keeps the same physical lane).
         int seam = tunnel.SeamLaneAt(z);
 
-        // the safe path: first row starts at the player's lane, then wanders by at most one lane per row
         if (safeCell < 0)
         {
+            // the first row starts at the player's lane
             safeCell = Wrap(player.CurrentCell + player.CurrentSeam - seam);
         }
         else
         {
             if (seam != rowSeam) safeCell = Wrap(safeCell + rowSeam - seam);
-            safeCell = Mathf.Clamp(safeCell + Random.Range(-1, 2), 0, Lanes - 1);
+            if (wander) safeCell = Mathf.Clamp(safeCell + Random.Range(-1, 2), 0, Lanes - 1);
         }
         rowSeam = seam;
+        return seam;
+    }
 
+    // A plain row: random lanes (the count comes from difficulty and noise), never the free lane.
+    void SpawnRandomRow(float z, int seam, int colorIndex)
+    {
         int n = 0;
         for (int c = 0; c < Lanes; c++)
             if (c != safeCell) cellBuffer[n++] = c;
 
-        int colorIndex = PickColor();                // one colour per row
         int count = Mathf.Min(ObstacleCount(z), n);
         for (int i = 0; i < count; i++)
         {

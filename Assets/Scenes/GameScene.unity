@@ -596,7 +596,7 @@ MonoBehaviour:
   hoverHeight: 1
   lateralSpeed: 9
   lateralAcceleration: 60
-  useTilt: 0
+  useTilt: 1
   tiltStyle: 0
   maxTiltDegrees: 15
   deadZoneDegrees: 1
