@@ -598,8 +598,8 @@ MonoBehaviour:
   lateralAcceleration: 60
   useTilt: 1
   tiltStyle: 0
-  maxTiltDegrees: 15
-  deadZoneDegrees: 1
+  maxTiltDegrees: 12
+  deadZoneDegrees: 0.6
   tiltSmoothing: 15
   invertTilt: 1
   calibrationDelay: 0.4
@@ -1276,6 +1276,29 @@ MonoBehaviour:
   noiseScale: 350
   emptyBelow: 0.014
   fullAbove: 0.936
+  usePatterns: 1
+  enabledPatterns: -1
+  unlockByDifficulty: 1
+  patternChance: 0.35
+  patternsStartDistance: 400
+  minRowsBetweenPatterns: 3
+  maxRowsBetweenPatterns: 6
+  closeRowSpacing: 8
+  closeRowTime: 0.33
+  gapStart: 4
+  gapEnd: 2
+  burstRows: 3
+  burstGapRows: 3
+  trainRows: 3
+  trainGapRows: 3
+  slalomRows: 6
+  funnelRows: 4
+  funnelStartGap: 8
+  weaveRows: 4
+  weaveRowTime: 0.35
+  zigzagRows: 4
+  staircaseRows: 6
+  chevronRows: 4
 --- !u!4 &2127583875
 Transform:
   m_ObjectHideFlags: 0
