@@ -596,7 +596,7 @@ MonoBehaviour:
   hoverHeight: 1
   lateralSpeed: 9
   lateralAcceleration: 60
-  useTilt: 1
+  useTilt: 0
   tiltStyle: 0
   maxTiltDegrees: 12
   deadZoneDegrees: 0.6
@@ -605,7 +605,7 @@ MonoBehaviour:
   calibrationDelay: 0.4
   startSpeed: 45
   maxSpeed: 75
-  speedRampDistance: 15000
+  speedRampDistance: 1500
   forwardSpeed: 20
   fallGravity: 30
   onGameOver:
@@ -1271,7 +1271,7 @@ MonoBehaviour:
   minRowTime: 0.45
   startObstaclesPerRow: 1
   maxObstaclesPerRow: 5
-  rampDistance: 15000
+  rampDistance: 1500
   useNoise: 1
   noiseScale: 350
   emptyBelow: 0.014
