@@ -605,7 +605,7 @@ MonoBehaviour:
   calibrationDelay: 0.4
   startSpeed: 45
   maxSpeed: 75
-  speedRampDistance: 1500
+  speedRampDistance: 15000
   forwardSpeed: 20
   fallGravity: 30
   onGameOver:
@@ -1271,7 +1271,7 @@ MonoBehaviour:
   minRowTime: 0.45
   startObstaclesPerRow: 1
   maxObstaclesPerRow: 5
-  rampDistance: 1500
+  rampDistance: 15000
   useNoise: 1
   noiseScale: 350
   emptyBelow: 0.014
